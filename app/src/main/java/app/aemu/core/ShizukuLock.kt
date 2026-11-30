@@ -256,10 +256,13 @@ object SystemUiLock {
     fun resume(ctx: Context, owner: Any) {
         val app = ctx.applicationContext
         val o = ShizukuLockStore.read(app)
-        if (!o.any) return
+        // A visible VM always owns navigation: disable the host's Back/Home gestures and
+        // route edge swipes to the guest. Other lock options remain user-configurable.
+        if (!o.enabled) return
         runCatching { holderFile(app, owner).createNewFile() }
         main.removeCallbacksAndMessages(null)
-        Thread { applyLock(app, o) }.start()
+        val vmOptions = o.copy(home = true, back = true, vmGestures = true)
+        Thread { applyLock(app, vmOptions) }.start()
     }
 
     /** A machine window left the screen: unlock soon, unless another machine window took over. */
