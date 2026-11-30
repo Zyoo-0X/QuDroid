@@ -373,7 +373,9 @@ open class VmActivity : ComponentActivity() {
         val root = EdgeNavLayout(this).apply {
             setBackgroundColor(0xff000000.toInt())
             // Settings > Shizuku > Machine gestures: Home from the bottom edge, Back from the side edges are the MACHINE's
-            active = { skz.enabled && skz.vmGestures }
+            // This view owns edge navigation for its entire visible lifetime. SystemUI's
+            // host gestures are disabled by SystemUiLock while Shizuku is enabled.
+            active = { true }
             guestBounds = { box.takeIf { it.width > 0 && it.height > 0 }?.let { b -> android.graphics.Rect(b.left, b.top, b.right, b.bottom) } }
             onHome = { if (this@VmActivity::vm.isInitialized) vm.input.press(vm.input.homeCode) }
             onBack = { if (this@VmActivity::vm.isInitialized) vm.input.press(InputService.KEY_BACK) }
