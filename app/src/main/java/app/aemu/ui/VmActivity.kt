@@ -627,7 +627,19 @@ open class VmActivity : ComponentActivity() {
 
     /** The phone's status bar and navigation bar stay hidden: asked again whenever the window gets focus or resumes. */
     private fun hideSystemBars() {
-        androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
+        // Keep the host phone's status/navigation bars out of the VM display.
+        // Re-apply on focus/resume; Android may still reserve emergency system gestures.
+        val decor = window.decorView
+        @Suppress("DEPRECATION")
+        decor.systemUiVisibility = (
+            View.SYSTEM_UI_FLAG_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+            )
+        androidx.core.view.WindowCompat.getInsetsController(window, decor).apply {
             systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
         }
@@ -972,7 +984,7 @@ open class VmActivity : ComponentActivity() {
         }
     }
 
-    private enum class Dlg { NONE, SMS, CALL, WEA, BATTERY, ADB, SHELL, ACTIVITIES, DEVICE, THERMAL, NETDEBUG }
+    private enum class Dlg { NONE, WEA, BATTERY, ADB, SHELL, ACTIVITIES, DEVICE, THERMAL, NETDEBUG }
 
     // position of the floating menu button; only lasts until the emulator is started again (see resetMenuOffset)
     private var menuOffset by mutableStateOf(Offset.Zero)
@@ -1541,16 +1553,9 @@ open class VmActivity : ComponentActivity() {
     @Composable
     private fun Overlay() {
         var menu by ::menuOpen
-        var menuButtonVisible by remember { mutableStateOf(true) }
-        LaunchedEffect(menu, menuButtonVisible) {
-            if (!menu && menuButtonVisible) {
-                delay(3_000)
-                menuButtonVisible = false
-            }
+        LaunchedEffect(running) {
+            if (!running) menu = false
         }
-        // never gone: faint while untouched, solid after a tap (and while the menu is open)
-        val menuAlpha by androidx.compose.animation.core.animateFloatAsState(
-            if (menuButtonVisible || menu) 1f else 0.3f, label = "menuAlpha")
         var dialog by remember { mutableStateOf(Dlg.NONE) }
         // recovery is "running" too, but has no Android behind am/pm/settings
         val running = state == GuestVm.State.RUNNING && !vm.recoveryMode
@@ -1620,14 +1625,13 @@ open class VmActivity : ComponentActivity() {
                 LogPanel(onClose = { showLog = false })
             }
 
-            // top menu button (hidden while the log is open so it does not cover the log toolbar); drag to move it
-            // The outer box is the border: the whole screen minus the status bar and an 8dp margin. It takes no touches itself.
+            // Boot information stays compact; the edge sidebar is created only after Android reaches RUNNING.
             if (!showLog || vm.settings.hideMenuButton) Box(Modifier.fillMaxSize().statusBarsPadding().padding(8.dp)
                 .padding(top = if (revealArrow) 16.dp else 0.dp) // the menu button stays under the arrow
                 .onSizeChanged { menuArea = it }) {
             // "Booting": a small pill left of the menu button, and under it the card with the details; both follow the button
             Box(Modifier.align(Alignment.TopEnd)
-                .padding(end = if (vm.settings.hideMenuButton) 0.dp else 52.dp)
+                .padding(end = 4.dp)
                 .offset { clampMenuOffset(menuOffset).let { IntOffset(it.x.roundToInt(), it.y.roundToInt()) } }) {
                 AnimatedVisibility(
                     visible = pillShown,
@@ -1657,39 +1661,54 @@ open class VmActivity : ComponentActivity() {
                             transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, 0f)),
                 ) { BootPopover(seconds) }
             }
-            Box(Modifier.align(Alignment.TopEnd)
-                .offset { clampMenuOffset(menuOffset).let { IntOffset(it.x.roundToInt(), it.y.roundToInt()) } }
-                .pointerInput(Unit) {
-                    detectDragGestures { ch, d ->
-                        ch.consume()
-                        // start from where the button is actually drawn, and never store a spot outside the border
-                        menuOffset = clampMenuOffset(clampMenuOffset(menuOffset) + d)
-                    }
-                }
-                .onSizeChanged { menuSize = it }) {
-                if (!vm.settings.hideMenuButton) {
-                    FilledTonalIconButton(
-                        onClick = { menuButtonVisible = true; menu = true },
-                        modifier = Modifier.size(44.dp).alpha(menuAlpha),
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = Color.Black.copy(alpha = 0.48f),
-                            contentColor = Color.White,
-                        ),
-                    ) {
-                        Icon(Icons.Rounded.MoreVert, contentDescription = stringResource(R.string.menu))
-                    }
-                } else {
-                    // Keep a stable, non-interactive dropdown anchor when the button is hidden.
-                    Spacer(Modifier.size(1.dp))
-                }
-                if (menu) ModalBottomSheet(
-                    onDismissRequest = { menu = false },
-                    sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false),
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    dragHandle = { androidx.compose.material3.BottomSheetDefaults.DragHandle() },
+            // Edge handle: the sidebar is available only after Android has fully started.
+            if (running && !showLog) {
+                Box(
+                    Modifier.align(Alignment.CenterEnd)
+                        .padding(end = 2.dp)
+                        .width(18.dp)
+                        .height(148.dp)
+                        .clip(RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp))
+                        .background(Color.White.copy(alpha = 0.22f))
+                        .pointerInput(running) {
+                            var dragDistance = 0f
+                            detectDragGestures(
+                                onDragStart = { dragDistance = 0f },
+                                onDragEnd = { dragDistance = 0f },
+                                onDragCancel = { dragDistance = 0f },
+                            ) { change, amount ->
+                                change.consume()
+                                dragDistance += amount.x
+                                if (dragDistance < -24.dp.toPx()) {
+                                    menu = true
+                                    dragDistance = 0f
+                                }
+                            }
+                        }
+                )
+            }
+
+            // Samsung-style side panel. Tapping the dimmed area closes it.
+            if (menu && running && !showLog) {
+                Box(
+                    Modifier.fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.38f))
+                        .clickable { menu = false }
                 ) {
+                    Surface(
+                        modifier = Modifier.align(Alignment.CenterEnd)
+                            .fillMaxHeight(0.96f)
+                            .fillMaxWidth(0.88f)
+                            .widthIn(max = 340.dp)
+                            .padding(vertical = 8.dp, horizontal = 6.dp)
+                            .clickable { },
+                        shape = RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 8.dp,
+                        shadowElevation = 12.dp,
+                    ) {
                     Column(
-                        Modifier.fillMaxWidth().fillMaxHeight(0.86f)
+                        Modifier.fillMaxSize()
                             .verticalScroll(rememberScrollState())
                             .padding(bottom = 24.dp)
                     ) {
@@ -1730,10 +1749,6 @@ open class VmActivity : ComponentActivity() {
                     HorizontalDivider()
                     DropdownMenuItem(text = { Text(stringResource(R.string.m_paste)) }, leadingIcon = { Icon(Icons.Rounded.ContentPaste, null) },
                         enabled = running, onClick = { menu = false; pasteToGuest() })
-                    DropdownMenuItem(text = { Text(stringResource(R.string.m_sms)) }, leadingIcon = { Icon(Icons.Rounded.Sms, null) },
-                        enabled = running, onClick = { menu = false; dialog = Dlg.SMS })
-                    DropdownMenuItem(text = { Text(stringResource(R.string.m_call)) }, leadingIcon = { Icon(Icons.Rounded.Call, null) },
-                        enabled = running, onClick = { menu = false; dialog = Dlg.CALL })
                     DropdownMenuItem(text = { Text(stringResource(R.string.m_wea)) }, leadingIcon = { Icon(Icons.Rounded.Warning, null) },
                         enabled = running && vm.img.api >= 17, onClick = { menu = false; dialog = Dlg.WEA })   // CMAS exists since 4.2
                     DropdownMenuItem(text = { Text(stringResource(R.string.m_battery)) }, leadingIcon = { Icon(Icons.Rounded.BatteryStd, null) },
@@ -1786,13 +1801,12 @@ open class VmActivity : ComponentActivity() {
                     DropdownMenuItem(text = { Text(stringResource(R.string.shutdown)) }, leadingIcon = { Icon(Icons.Rounded.Close, null) },
                         onClick = { menu = false; stopVm() })
                     }
+                    }
                 }
             }
             }
 
             when (dialog) {
-                Dlg.SMS -> SmsDialog { dialog = Dlg.NONE }
-                Dlg.CALL -> CallDialog { dialog = Dlg.NONE }
                 Dlg.WEA -> WeaDialog { dialog = Dlg.NONE }
                 Dlg.BATTERY -> BatteryDialog { dialog = Dlg.NONE }
                 Dlg.ADB -> AdbDialog { dialog = Dlg.NONE }
