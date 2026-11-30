@@ -97,17 +97,30 @@ class EdgeNavLayout(ctx: Context) : FrameLayout(ctx) {
     }
 
     /** The phone's own back gesture must not take the side edges: they belong to the machine. */
+    private fun updateGestureExclusion(w: Int = width, h: Int = height) {
+        if (android.os.Build.VERSION.SDK_INT < 29) return
+        if (!active() || w <= 0 || h <= 0) {
+            systemGestureExclusionRects = emptyList()
+            return
+        }
+        // Android limits each side's exclusion height to 200dp. Keep the exclusion centered
+        // around the guest display so the host's edge-back recognizer cannot steal VM swipes.
+        val ex = (edge * 1.5f).toInt().coerceAtLeast(1)
+        val half = (100 * dp).toInt()
+        val mid = h / 2
+        systemGestureExclusionRects = listOf(
+            Rect(0, (mid - half).coerceAtLeast(0), ex, (mid + half).coerceAtMost(h)),
+            Rect(w - ex, (mid - half).coerceAtLeast(0), w, (mid + half).coerceAtMost(h)),
+        )
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        post { updateGestureExclusion() }
+    }
+
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         super.onLayout(changed, l, t, r, b)
-        if (android.os.Build.VERSION.SDK_INT >= 29) {
-            val w = r - l; val h = b - t
-            val ex = (edge * 1.5f).toInt()
-            val half = (100 * dp).toInt()           // the system takes at most 200dp of height per edge
-            val mid = h / 2
-            systemGestureExclusionRects = if (active() && w > 0 && h > 0) listOf(
-                Rect(0, (mid - half).coerceAtLeast(0), ex, (mid + half).coerceAtMost(h)),
-                Rect(w - ex, (mid - half).coerceAtLeast(0), w, (mid + half).coerceAtMost(h)),
-            ) else emptyList()
-        }
+        updateGestureExclusion(r - l, b - t)
     }
 }
